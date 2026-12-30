@@ -1,0 +1,41 @@
+name: build
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install xcodegen
+        run: brew install xcodegen
+
+      - name: Generate project
+        run: xcodegen generate
+
+      - name: Build
+        run: |
+          set -e
+          xcodebuild -project PhoneBaseLite.xcodeproj \
+            -scheme PhoneBaseLite \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO \
+            ARCHS=arm64 ONLY_ACTIVE_ARCH=NO \
+            build | tee build.log
+          APP=$(find build -name "PhoneBaseLite.app" -maxdepth 6 | head -1)
+          test -n "$APP"
+          mkdir -p out/Payload
+          cp -R "$APP" out/Payload/
+          cd out && zip -qry ../PhoneBaseLite.ipa Payload
+          cd ..
+          ls -l PhoneBaseLite.ipa
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PhoneBaseLite-ipa
+          path: PhoneBaseLite.ipa
