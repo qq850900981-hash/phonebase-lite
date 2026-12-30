@@ -20,7 +20,7 @@ jobs:
         run: |
           set -e
           xcodebuild -project PhoneBaseLite.xcodeproj \
-            -scheme PhoneBaseLite \
+            -target PhoneBaseLite \
             -configuration Release \
             -sdk iphoneos \
             -derivedDataPath build \
@@ -39,3 +39,4 @@ jobs:
         with:
           name: PhoneBaseLite-ipa
           path: PhoneBaseLite.ipa
+
