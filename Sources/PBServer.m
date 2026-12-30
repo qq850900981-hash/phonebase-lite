@@ -386,9 +386,9 @@ static void sendAll(int fd, const void *buf, size_t len) {
             else if ([action isEqualToString:@"up"]) ok = [[PBTouch shared] up:x y:y];
             else if ([action isEqualToString:@"cancel"]) ok = [[PBTouch shared] up:x y:y];
         } else if ([type isEqualToString:@"button"]) {
-            ok = [[PBTouch shared] button:msg[@"button"] ?: @""];
+            ok = [[PBTouch shared] button:(msg[@"button"] ?: @"")];
         } else if ([type isEqualToString:@"text"]) {
-            ok = [[PBTouch shared] typeText:msg[@"text"] ?: @""];
+            ok = [[PBTouch shared] typeText:(msg[@"text"] ?: @"")];
         } else if ([type isEqualToString:@"key"]) {
             ok = NO;
         }
@@ -403,4 +403,5 @@ static void sendAll(int fd, const void *buf, size_t len) {
 }
 
 @end
+
 
