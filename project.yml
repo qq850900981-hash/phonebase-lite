@@ -1,0 +1,25 @@
+name: PhoneBaseLite
+options:
+  bundleIdPrefix: cn.local.phonebase
+  deploymentTarget:
+    iOS: "14.0"
+targets:
+  PhoneBaseLite:
+    type: application
+    platform: iOS
+    sources:
+      - Sources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: cn.local.phonebase.lite
+        INFOPLIST_FILE: Resources/Info.plist
+        CODE_SIGN_IDENTITY: ""
+        CODE_SIGNING_REQUIRED: "NO"
+        CODE_SIGNING_ALLOWED: "NO"
+        ENTITLEMENTS_REQUIRED: "NO"
+        ONLY_ACTIVE_ARCH: "NO"
+        ARCHS: "arm64"
+        TARGETED_DEVICE_FAMILY: "1"
+        CLANG_ENABLE_OBJC_ARC: "YES"
+        OTHER_LDFLAGS: "-Wl,-undefined,dynamic_lookup"
+        ENABLE_BITCODE: "NO"
