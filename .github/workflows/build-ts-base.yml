@@ -1,0 +1,48 @@
+name: build-ts-base
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+    paths:
+      - 'tsmerge/**'
+      - '.github/workflows/build-ts-base.yml'
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 编译投屏对时 + 手机基座 合并包
+        run: |
+          set -eo pipefail
+          brew install ldid || true
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          APP=out/Payload/TimeSync.app
+          rm -rf out
+          mkdir -p "$APP"
+          clang -arch arm64 -miphoneos-version-min=13.0 -isysroot "$SDK" -fobjc-arc -O2 \
+            -Itsmerge/pb \
+            -framework UIKit -framework Foundation -framework CoreLocation -framework AVFoundation \
+            -framework CoreGraphics -framework CoreVideo -framework CoreMedia -framework VideoToolbox \
+            -framework ReplayKit -framework CoreImage \
+            tsmerge/timesync/TimeSync.m \
+            tsmerge/pb/PBServer.m tsmerge/pb/PBCapture.m tsmerge/pb/PBTouch.m tsmerge/pb/PBBoot.m \
+            -o "$APP/TimeSync" | tee build_ts.log
+          clang -arch arm64 -miphoneos-version-min=13.0 -isysroot "$SDK" -O2 \
+            -framework CoreFoundation \
+            tsmerge/timesync/TimeSyncHelper.c -o "$APP/TimeSyncHelper"
+          cp tsmerge/timesync/Info.plist "$APP/Info.plist"
+          cp tsmerge/timesync/AppIcon*.png "$APP/"
+          chmod +x "$APP/TimeSync" "$APP/TimeSyncHelper"
+          ldid -Stsmerge/timesync/entitlements.plist "$APP/TimeSync"
+          ldid -Stsmerge/timesync/entitlements.plist "$APP/TimeSyncHelper"
+          cd out
+          zip -qry TimeSync-Base.ipa Payload
+          ls -lh TimeSync-Base.ipa
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TimeSync-Base-ipa
+          path: out/TimeSync-Base.ipa
