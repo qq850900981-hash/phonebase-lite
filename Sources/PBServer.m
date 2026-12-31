@@ -32,6 +32,7 @@
     int _geomRev;
     uint64_t _geomChangedUs;
     int _w, _h;
+    NSString *_deviceName;
 }
 
 + (instancetype)shared {
@@ -55,20 +56,38 @@
 }
 
 - (void)startOnPort:(uint16_t)port deviceName:(NSString *)name {
-    _port = port;
-    _listenFd = socket(AF_INET, SOCK_STREAM, 0);
-    int on = 1;
-    setsockopt(_listenFd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
-    struct sockaddr_in addr = {0};
-    addr.sin_family = AF_INET;
-    addr.sin_port = htons(port);
-    addr.sin_addr.s_addr = INADDR_ANY;
-    if (bind(_listenFd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
-        NSLog(@"[pb] bind %d failed errno=%d", port, errno);
+    if (_listenFd > 0) return;  // 已启动，别重复拉起
+    _deviceName = [name copy] ?: @"手机基座";
+    // 11019 被原版基座占住时自动退到 8879（电脑端两个端口都会扫）
+    uint16_t tryPorts[2] = { port, 8879 };
+    int okPort = 0;
+    for (int i = 0; i < 2; i++) {
+        uint16_t p = tryPorts[i];
+        if (i == 1 && p == port) continue;
+        int fd = socket(AF_INET, SOCK_STREAM, 0);
+        if (fd < 0) continue;
+        int on = 1;
+        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
+        struct sockaddr_in a = {0};
+        a.sin_family = AF_INET;
+        a.sin_port = htons(p);
+        a.sin_addr.s_addr = INADDR_ANY;
+        if (bind(fd, (struct sockaddr *)&a, sizeof(a)) != 0) {
+            NSLog(@"[pb] bind %d failed errno=%d", p, errno);
+            close(fd);
+            continue;
+        }
+        _listenFd = fd;
+        _port = p;
+        okPort = (int)p;
+        break;
+    }
+    if (okPort == 0) {
+        NSLog(@"[pb] no port available, base offline");
         return;
     }
     listen(_listenFd, 16);
-    NSLog(@"[pb] listening on %d", port);
+    NSLog(@"[pb] listening on %d", okPort);
 
     __weak typeof(self) weakSelf = self;
     PBCapture *cap = [PBCapture shared];
@@ -81,7 +100,16 @@
         [packet getBytes:&flags range:NSMakeRange(5, 1)];
         if (flags == 2) s->_lastAvcC = packet;
     };
-    [cap startWithPort:port];
+    // 抓屏延后到主线程再开：ReplayKit 在 app 还没 active 时启动会直接崩
+    uint16_t listenPort = (uint16_t)okPort;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        @try {
+            [cap startWithPort:listenPort];
+        } @catch (NSException *e) {
+            NSLog(@"[pb] capture start failed: %@", e);
+        }
+    });
 
     [NSThread detachNewThreadWithBlock:^{
         while (1) {
@@ -189,7 +217,7 @@ static void sendAll(int fd, const void *buf, size_t len) {
                          @"bitrateMbps": @(cap.kbps/1000.0), @"requestedFrameRate": @(cap.fps)};
     NSDictionary *info = @{
         @"protocol": @"lan-phonebase", @"version": @"1.0", @"port": @(_port),
-        @"deviceId": _deviceId, @"name": @"手机基座", @"model": @"iPhone",
+        @"deviceId": _deviceId, @"name": (_deviceName ?: @"手机基座"), @"model": @"iPhone",
         @"streaming": @(streaming), @"width": @(w), @"height": @(h),
         @"controlAvailable": @YES, @"homeAvailable": @YES, @"lockAvailable": @NO,
         @"textAvailable": @YES, @"keyboardAvailable": @YES,
