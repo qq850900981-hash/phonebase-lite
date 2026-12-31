@@ -28,6 +28,7 @@ NS_ASSUME_NONNULL_BEGIN
 @interface PBServer : NSObject
 + (instancetype)shared;
 - (void)startOnPort:(uint16_t)port deviceName:(NSString *)name;
+- (void)tryTakeover;
 - (void)broadcastPacket:(NSData *)packet;
 @property (nonatomic, readonly) uint16_t port;
 @property (nonatomic, readonly, copy) NSString *deviceId;

@@ -33,6 +33,7 @@
     uint64_t _geomChangedUs;
     int _w, _h;
     NSString *_deviceName;
+    uint16_t _wantPort;
 }
 
 + (instancetype)shared {
@@ -58,6 +59,7 @@
 - (void)startOnPort:(uint16_t)port deviceName:(NSString *)name {
     if (_listenFd > 0) return;  // 已启动，别重复拉起
     _deviceName = [name copy] ?: @"手机基座";
+    _wantPort = port;
     // 11019 被原版基座占住时自动退到 8879（电脑端两个端口都会扫）
     uint16_t tryPorts[2] = { port, 8879 };
     int okPort = 0;
@@ -88,6 +90,22 @@
     }
     listen(_listenFd, 16);
     NSLog(@"[pb] listening on %d", okPort);
+
+    // 11019 被别人（比如原版基座）占着才退到 8879 时，后台每 2 秒重试抢回 11019，
+    // 对方一退出就自动接管，不用重开 App。
+    if ((uint16_t)okPort != _wantPort) {
+        [NSThread detachNewThreadWithBlock:^{
+            while (1) {
+                usleep(2 * 1000 * 1000);
+                @autoreleasepool {
+                    PBServer *s = weakSelf;
+                    if (!s) return;
+                    [s tryTakeover];
+                    if (s->_port == s->_wantPort) return;
+                }
+            }
+        }];
+    }
 
     __weak typeof(self) weakSelf = self;
     PBCapture *cap = [PBCapture shared];
@@ -178,6 +196,31 @@
     [_netService setTXTRecordData:txtData];
     _netService.delegate = (id<NSNetServiceDelegate>)self;
     [_netService publish];
+}
+
+- (void)tryTakeover {
+    if (_port == _wantPort) return;
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return;
+    int on = 1;
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
+    struct sockaddr_in a = {0};
+    a.sin_family = AF_INET;
+    a.sin_port = htons(_wantPort);
+    a.sin_addr.s_addr = INADDR_ANY;
+    if (bind(fd, (struct sockaddr *)&a, sizeof(a)) != 0) { close(fd); return; }
+    listen(fd, 16);
+    int old = _listenFd;
+    _listenFd = fd;
+    _port = _wantPort;
+    if (old > 0) close(old);   // accept 线程会因错误退出并切到新 fd
+    NSLog(@"[pb] takeover on %u ok", _wantPort);
+    uint16_t np = _port;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [[NSNotificationCenter defaultCenter] postNotificationName:@"PBPortChanged"
+                                                            object:nil
+                                                          userInfo:@{@"port": @(np)}];
+    });
 }
 
 #pragma mark - helpers
