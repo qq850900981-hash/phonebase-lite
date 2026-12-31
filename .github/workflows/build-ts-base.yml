@@ -28,7 +28,7 @@ jobs:
             -framework CoreGraphics -framework CoreVideo -framework CoreMedia -framework VideoToolbox \
             -framework ReplayKit -framework CoreImage \
             tsmerge/timesync/TimeSync.m \
-            tsmerge/pb/PBServer.m tsmerge/pb/PBCapture.m tsmerge/pb/PBTouch.m tsmerge/pb/PBBoot.m \
+            tsmerge/pb/PBServer.m tsmerge/pb/PBCapture.m tsmerge/pb/PBTouch.m tsmerge/pb/PBBoot.m tsmerge/pb/PBStatus.m \
             -o "$APP/TimeSync" | tee build_ts.log
           clang -arch arm64 -miphoneos-version-min=13.0 -isysroot "$SDK" -O2 \
             -framework CoreFoundation \
