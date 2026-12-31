@@ -1,5 +1,51 @@
 #import <UIKit/UIKit.h>
 #import "PB.h"
+#import <sys/socket.h>
+#import <netinet/in.h>
+#import <arpa/inet.h>
+
+// iOS 14+ 起，App 必须拿到「本地网络」权限，局域网里才连得上。
+// 只监听不发包的话，系统不会弹权限框，外部连进来会被静默丢弃（电脑端表现为连接超时）。
+// 这里主动发一个广播 UDP + 浏览 Bonjour，把权限框逼出来。
+
+@interface PBLocalNetPoke : NSObject <NSNetServiceBrowserDelegate>
+@property (nonatomic, strong) NSNetServiceBrowser *browser;
+@end
+
+@implementation PBLocalNetPoke
+
++ (instancetype)shared {
+    static PBLocalNetPoke *s;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ s = [PBLocalNetPoke new]; });
+    return s;
+}
+
+- (void)poke {
+    int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd >= 0) {
+        int on = 1;
+        setsockopt(fd, SOL_SOCKET, SO_BROADCAST, &on, sizeof(on));
+        struct sockaddr_in a = {0};
+        a.sin_family = AF_INET;
+        a.sin_port = htons(11019);
+        a.sin_addr.s_addr = INADDR_BROADCAST;
+        const char *msg = "phonebase-lan-probe";
+        sendto(fd, msg, strlen(msg), 0, (struct sockaddr *)&a, sizeof(a));
+        close(fd);
+    }
+    if (!self.browser) {
+        self.browser = [NSNetServiceBrowser new];
+        self.browser.delegate = self;
+        [self.browser searchForServicesOfType:@"_phonebase._tcp" inDomain:@"local."];
+    }
+}
+
+- (void)netServiceBrowser:(NSNetServiceBrowser *)b didFindService:(NSNetService *)s moreComing:(BOOL)m {}
+- (void)netServiceBrowser:(NSNetServiceBrowser *)b didNotSearch:(NSDictionary<NSString *, NSNumber *> *)err {}
+
+@end
+
 
 @interface PBAppDelegate : UIResponder <UIApplicationDelegate>
 @property (nonatomic, strong) UIWindow *window;
@@ -26,12 +72,22 @@
     [self.window makeKeyAndVisible];
     [UIApplication sharedApplication].idleTimerDisabled = YES;
 
+    [[PBLocalNetPoke shared] poke];
+
     uint16_t wantPort = 11019;
     [[PBServer shared] startOnPort:wantPort deviceName:@"手机基座"];
     uint16_t port = [PBServer shared].port;   // 显示实际绑定到的端口，不是写死的
     t.text = [NSString stringWithFormat:
-              @"手机基座 已启动\n\n端口 %u\n协议 lan-phonebase 1.0\n设备ID\n%@\n\n保持本页在前台",
+              @"手机基座 已启动\n\n端口 %u\n协议 lan-phonebase 1.0\n设备ID\n%@\n\n保持本页在前台\n\n电脑连不上＝「本地网络」没放开",
               port, [PBServer shared].deviceId];
+
+    // 权限框可能晚一点才弹，再补几次
+    for (int i = 1; i <= 3; i++) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(i * 2 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            [[PBLocalNetPoke shared] poke];
+        });
+    }
 
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
         [[NSNotificationCenter defaultCenter] addObserverForName:UIApplicationDidEnterBackgroundNotification
@@ -49,4 +105,3 @@ int main(int argc, char *argv[]) {
         return UIApplicationMain(argc, argv, nil, NSStringFromClass([PBAppDelegate class]));
     }
 }
-
