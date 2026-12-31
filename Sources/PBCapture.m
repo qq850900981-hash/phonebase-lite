@@ -3,6 +3,7 @@
 #import <VideoToolbox/VideoToolbox.h>
 #import <UIKit/UIKit.h>
 #import <CoreImage/CoreImage.h>
+#import <math.h>
 
 static NSData *PBHeader(uint8_t flags, uint64_t tsUs, NSUInteger payloadLen) {
     NSMutableData *d = [NSMutableData dataWithCapacity:20 + payloadLen];
@@ -25,6 +26,8 @@ static void PBEncodeCallback(void *refcon, void *frameRefcon,
 
 @interface PBCapture ()
 - (void)emitSample:(CMSampleBufferRef)sample;
+- (void)startPump;
+- (void)pumpTick;
 @end
 
 @implementation PBCapture {
@@ -35,6 +38,8 @@ static void PBEncodeCallback(void *refcon, void *frameRefcon,
     int _frameIndex;
     CIContext *_ci;
     int _curW, _curH;
+    dispatch_source_t _pump;
+    CMTime _lastEncodeTime;
 }
 
 + (instancetype)shared {
@@ -73,6 +78,7 @@ static void PBEncodeCallback(void *refcon, void *frameRefcon,
 
 - (void)stop {
     if (!_running) return;
+    if (_pump) { dispatch_source_cancel(_pump); _pump = nil; }
     [_recorder stopCaptureWithHandler:nil];
     if (_session) { VTCompressionSessionInvalidate(_session); CFRelease(_session); _session = NULL; }
     _running = NO;
@@ -116,13 +122,49 @@ static void PBEncodeCallback(void *refcon, void *frameRefcon,
     if (![self ensureSession:w h:h]) return;
     if (_lastPixel) CVPixelBufferRelease(_lastPixel);
     _lastPixel = CVPixelBufferRetain(pix);
-    CMTime pts = CMTimeMake(_frameIndex++, 1000);
-    VTEncodeInfoFlags flags = 0;
-    VTCompressionSessionEncodeFrame(_session, pix, pts, kCMTimeInvalid, NULL, NULL, &flags);
+    [self startPump];   // 统一由帧泵按 fps 编码，屏幕静止也持续出帧
+}
+
+- (void)startPump {
+    if (_pump) return;
+    _lastEncodeTime = kCMTimeInvalid;
+    int fps = _fps > 0 ? _fps : 30;
+    double interval = 1.0 / (double)fps;
+    _pump = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0,
+                                  dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0));
+    __weak typeof(self) weakSelf = self;
+    dispatch_source_set_timer(_pump,
+                              dispatch_time(DISPATCH_TIME_NOW, (int64_t)(interval * NSEC_PER_SEC)),
+                              (uint64_t)(interval * NSEC_PER_SEC),
+                              (uint64_t)(2 * NSEC_PER_MSEC));
+    dispatch_source_set_event_handler(_pump, ^{ [weakSelf pumpTick]; });
+    dispatch_resume(_pump);
+    NSLog(@"[pb] frame pump started %d fps", fps);
+}
+
+- (void)pumpTick {
+    @autoreleasepool {
+        CVPixelBufferRef pix = _lastPixel;
+        if (!pix || !_session || !_running) return;
+        CMTime now = CMClockGetTime(CMClockGetHostTimeClock());
+        if (CMTIME_IS_VALID(_lastEncodeTime)) {
+            double gap = CMTimeGetSeconds(CMTimeSubtract(now, _lastEncodeTime));
+            double need = 0.9 / (double)(_fps > 0 ? _fps : 30);
+            if (gap < need) return;
+        }
+        _lastEncodeTime = now;
+        int64_t ms = (int64_t)(CMTimeGetSeconds(now) * 1000.0);
+        CVPixelBufferRetain(pix);
+        VTCompressionSessionEncodeFrame(_session, pix, CMTimeMake(ms, 1000), kCMTimeInvalid,
+                                        NULL, NULL, NULL);
+        CVPixelBufferRelease(pix);
+    }
 }
 
 - (void)emitSample:(CMSampleBufferRef)sample {
     BOOL key = YES;
+    CMTime samplePts = CMSampleBufferGetPresentationTimeStamp(sample);
+    uint64_t tsUs = CMTIME_IS_VALID(samplePts) ? (uint64_t)llround(CMTimeGetSeconds(samplePts) * 1e6) : 0;
     CFArrayRef atts = CMSampleBufferGetSampleAttachmentsArray(sample, false);
     if (atts && CFArrayGetCount(atts) > 0) {
         CFDictionaryRef a = (CFDictionaryRef)CFArrayGetValueAtIndex(atts, 0);
@@ -150,7 +192,7 @@ static void PBEncodeCallback(void *refcon, void *frameRefcon,
             [cfg appendBytes:pps length:ppsLen];
             if (!_avcC || ![_avcC isEqualToData:cfg]) {
                 _avcC = cfg;
-                NSMutableData *pkt = [PBHeader(2, 0, cfg.length) mutableCopy];
+                NSMutableData *pkt = [PBHeader(2, tsUs, cfg.length) mutableCopy];
                 [pkt appendData:cfg];
                 if (self.frameHandler) self.frameHandler(pkt, NO);
             }
@@ -162,7 +204,7 @@ static void PBEncodeCallback(void *refcon, void *frameRefcon,
     NSMutableData *payload = [NSMutableData dataWithLength:total];
     OSStatus st = CMBlockBufferCopyDataBytes(bb, 0, total, payload.mutableBytes);
     if (st != noErr) return;
-    NSMutableData *pkt = [PBHeader(key ? 1 : 0, 0, total) mutableCopy];
+    NSMutableData *pkt = [PBHeader(key ? 1 : 0, tsUs, total) mutableCopy];
     [pkt appendData:payload];
     if (self.frameHandler) self.frameHandler(pkt, key);
 }
