@@ -22,8 +22,19 @@
 @implementation PBConn
 @end
 
+@interface PBServer ()
+- (int)bindPort:(uint16_t)p;
+- (BOOL)hasPort:(uint16_t)p;
+- (void)startAcceptOnFd:(int)fd port:(uint16_t)p;
+- (void)retryBind;
+- (void)handleConn:(int)fd;
+- (void)publishBonjour:(uint16_t)port name:(NSString *)name;
+@end
+
 @implementation PBServer {
-    int _listenFd;
+    int _fds[4];
+    uint16_t _ports[4];
+    int _fdCount;
     NSMutableArray<PBConn *> *_conns;
     NSLock *_lock;
     NSNetService *_netService;
@@ -57,52 +68,37 @@
 }
 
 - (void)startOnPort:(uint16_t)port deviceName:(NSString *)name {
-    if (_listenFd > 0) return;  // 已启动，别重复拉起
+    if (_fdCount > 0) return;  // 已启动，别重复拉起
     _deviceName = [name copy] ?: @"手机基座";
     _wantPort = port;
-    // 11019 被原版基座占住时自动退到 8879（电脑端两个端口都会扫）
-    uint16_t tryPorts[2] = { port, 8879 };
-    int okPort = 0;
-    for (int i = 0; i < 2; i++) {
-        uint16_t p = tryPorts[i];
-        if (i == 1 && p == port) continue;
-        int fd = socket(AF_INET, SOCK_STREAM, 0);
-        if (fd < 0) continue;
-        int on = 1;
-        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
-        struct sockaddr_in a = {0};
-        a.sin_family = AF_INET;
-        a.sin_port = htons(p);
-        a.sin_addr.s_addr = INADDR_ANY;
-        if (bind(fd, (struct sockaddr *)&a, sizeof(a)) != 0) {
-            NSLog(@"[pb] bind %d failed errno=%d", p, errno);
-            close(fd);
-            continue;
-        }
-        _listenFd = fd;
-        _port = p;
-        okPort = (int)p;
-        break;
+    _port = 0;
+    // 11019 / 8879 是电脑端自动扫描的两个口，4444 给手动指定端口用；
+    // 三个口全开，谁被占了都靠后台重试补齐。
+    uint16_t list[3] = { port, 8879, 4444 };
+    for (int i = 0; i < 3; i++) {
+        if (i > 0 && list[i] == port) continue;
+        int fd = [self bindPort:list[i]];
+        if (fd < 0) { NSLog(@"[pb] bind %u busy errno=%d", list[i], errno); continue; }
+        [self startAcceptOnFd:fd port:list[i]];
+        if (_port == 0) _port = list[i];
     }
-    if (okPort == 0) {
+    if (_port == 0) {
         NSLog(@"[pb] no port available, base offline");
         return;
     }
-    listen(_listenFd, 16);
-    NSLog(@"[pb] listening on %d", okPort);
+    NSLog(@"[pb] listening on %d port(s), primary %u", _fdCount, _port);
 
     __weak typeof(self) weakSelf = self;
-    // 11019 被别人（比如原版基座）占着才退到 8879 时，后台每 2 秒重试抢回 11019，
-    // 对方一退出就自动接管，不用重开 App。
-    if ((uint16_t)okPort != _wantPort) {
+    // 被别的进程占着的口，每 2 秒重试一次，对方退出就自动接管，不用重开 App。
+    if (_fdCount < 3) {
         [NSThread detachNewThreadWithBlock:^{
             while (1) {
                 usleep(2 * 1000 * 1000);
                 @autoreleasepool {
                     PBServer *s = weakSelf;
                     if (!s) return;
-                    [s tryTakeover];
-                    if (s->_port == s->_wantPort) return;
+                    [s retryBind];
+                    if (s->_fdCount >= 3) return;
                 }
             }
         }];
@@ -119,7 +115,7 @@
         if (flags == 2) s->_lastAvcC = packet;
     };
     // 抓屏延后到主线程再开：ReplayKit 在 app 还没 active 时启动会直接崩
-    uint16_t listenPort = (uint16_t)okPort;
+    uint16_t listenPort = _port;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
         @try {
@@ -129,22 +125,68 @@
         }
     });
 
+    [self publishBonjour:_port name:(name.length ? name : @"手机基座")];
+}
+
+- (int)bindPort:(uint16_t)p {
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return -1;
+    int on = 1;
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
+    struct sockaddr_in a = {0};
+    a.sin_family = AF_INET;
+    a.sin_port = htons(p);
+    a.sin_addr.s_addr = INADDR_ANY;
+    if (bind(fd, (struct sockaddr *)&a, sizeof(a)) != 0) { close(fd); return -1; }
+    if (listen(fd, 16) != 0) { close(fd); return -1; }
+    return fd;
+}
+
+- (BOOL)hasPort:(uint16_t)p {
+    for (int i = 0; i < _fdCount; i++) if (_ports[i] == p) return YES;
+    return NO;
+}
+
+- (void)startAcceptOnFd:(int)fd port:(uint16_t)p {
+    if (_fdCount >= 4) { close(fd); return; }
+    _ports[_fdCount] = p;
+    _fds[_fdCount] = fd;
+    _fdCount++;
     [NSThread detachNewThreadWithBlock:^{
         while (1) {
-            PBServer *s = weakSelf;
-            if (!s) return;
             struct sockaddr_in caddr;
             socklen_t clen = sizeof(caddr);
-            int cfd = accept(s->_listenFd, (struct sockaddr *)&caddr, &clen);
+            int cfd = accept(fd, (struct sockaddr *)&caddr, &clen);
             if (cfd < 0) { usleep(20000); continue; }
             int one = 1;
             setsockopt(cfd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
             setsockopt(cfd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
-            [s handleConn:cfd];
+            [[PBServer shared] handleConn:cfd];
         }
     }];
+}
 
-    [self publishBonjour:port name:(name.length ? name : @"手机基座")];
+- (void)retryBind {
+    uint16_t list[3] = { _wantPort, 8879, 4444 };
+    for (int i = 0; i < 3; i++) {
+        if ([self hasPort:list[i]]) continue;
+        int fd = [self bindPort:list[i]];
+        if (fd < 0) continue;
+        [self startAcceptOnFd:fd port:list[i]];
+        NSLog(@"[pb] took port %u (now %d)", list[i], _fdCount);
+        if (list[i] == _wantPort && _port != _wantPort) {
+            _port = _wantPort;
+            uint16_t np = _port;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [[NSNotificationCenter defaultCenter] postNotificationName:@"PBPortChanged"
+                                                                    object:nil
+                                                                  userInfo:@{@"port": @(np)}];
+            });
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [[PBServer shared] publishBonjour:np name:@"手机基座"];
+            });
+        }
+    }
 }
 
 - (void)handleConn:(int)fd {
@@ -199,28 +241,7 @@
 }
 
 - (void)tryTakeover {
-    if (_port == _wantPort) return;
-    int fd = socket(AF_INET, SOCK_STREAM, 0);
-    if (fd < 0) return;
-    int on = 1;
-    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
-    struct sockaddr_in a = {0};
-    a.sin_family = AF_INET;
-    a.sin_port = htons(_wantPort);
-    a.sin_addr.s_addr = INADDR_ANY;
-    if (bind(fd, (struct sockaddr *)&a, sizeof(a)) != 0) { close(fd); return; }
-    listen(fd, 16);
-    int old = _listenFd;
-    _listenFd = fd;
-    _port = _wantPort;
-    if (old > 0) close(old);   // accept 线程会因错误退出并切到新 fd
-    NSLog(@"[pb] takeover on %u ok", _wantPort);
-    uint16_t np = _port;
-    dispatch_async(dispatch_get_main_queue(), ^{
-        [[NSNotificationCenter defaultCenter] postNotificationName:@"PBPortChanged"
-                                                            object:nil
-                                                          userInfo:@{@"port": @(np)}];
-    });
+    [self retryBind];
 }
 
 #pragma mark - helpers

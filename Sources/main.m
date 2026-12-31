@@ -103,7 +103,7 @@
     uint16_t port = [PBServer shared].port;   // 显示实际绑定到的端口，不是写死的
     [[PBLocalNetPoke shared] publishOnPort:port name:[PBServer shared].deviceId];
     t.text = [NSString stringWithFormat:
-              @"手机基座 已启动\n\n端口 %u\n协议 lan-phonebase 1.0\n设备ID\n%@\n\n保持本页在前台\n\n端口被占用会自动重试抢回",
+              @"手机基座 已启动\n\n端口 %u（同时开 11019 / 8879 / 4444）\n协议 lan-phonebase 1.0\n设备ID\n%@\n\n保持本页在前台\n\n端口被占用会自动重试抢回",
               port, [PBServer shared].deviceId];
 
     // 端口中途被接管（11019 空出来）时刷新界面和 Bonjour
@@ -114,7 +114,7 @@
                                                   usingBlock:^(NSNotification *n) {
         uint16_t np = (uint16_t)[n.userInfo[@"port"] unsignedShortValue];
         weakLabel.text = [NSString stringWithFormat:
-                          @"手机基座 已启动\n\n端口 %u\n协议 lan-phonebase 1.0\n设备ID\n%@\n\n保持本页在前台\n\n端口被占用会自动重试抢回",
+                          @"手机基座 已启动\n\n端口 %u（同时开 11019 / 8879 / 4444）\n协议 lan-phonebase 1.0\n设备ID\n%@\n\n保持本页在前台\n\n端口被占用会自动重试抢回",
                           np, [PBServer shared].deviceId];
         [[PBLocalNetPoke shared] publishOnPort:np name:[PBServer shared].deviceId];
     }];
