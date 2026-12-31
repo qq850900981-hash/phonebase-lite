@@ -91,6 +91,7 @@
     listen(_listenFd, 16);
     NSLog(@"[pb] listening on %d", okPort);
 
+    __weak typeof(self) weakSelf = self;
     // 11019 被别人（比如原版基座）占着才退到 8879 时，后台每 2 秒重试抢回 11019，
     // 对方一退出就自动接管，不用重开 App。
     if ((uint16_t)okPort != _wantPort) {
@@ -107,7 +108,6 @@
         }];
     }
 
-    __weak typeof(self) weakSelf = self;
     PBCapture *cap = [PBCapture shared];
     cap.frameHandler = ^(NSData *packet, BOOL keyframe) {
         PBServer *s = weakSelf;
