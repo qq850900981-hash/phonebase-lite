@@ -27,7 +27,7 @@
     [UIApplication sharedApplication].idleTimerDisabled = YES;
 
     uint16_t port = 4444;
-    [[PBServer shared] startOnPort:port];
+    [[PBServer shared] startOnPort:port deviceName:@"手机基座"];
     t.text = [NSString stringWithFormat:
               @"手机基座 已启动\n\n端口 %u\n协议 lan-phonebase 1.0\n设备ID\n%@\n\n保持本页在前台",
               port, [PBServer shared].deviceId];
