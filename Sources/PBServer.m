@@ -54,7 +54,7 @@
     return self;
 }
 
-- (void)startOnPort:(uint16_t)port {
+- (void)startOnPort:(uint16_t)port deviceName:(NSString *)name {
     _port = port;
     _listenFd = socket(AF_INET, SOCK_STREAM, 0);
     int on = 1;
@@ -73,28 +73,32 @@
     __weak typeof(self) weakSelf = self;
     PBCapture *cap = [PBCapture shared];
     cap.frameHandler = ^(NSData *packet, BOOL keyframe) {
-        [weakSelf broadcastPacket:packet];
-        if (keyframe) weakSelf->_lastKey = packet;
+        PBServer *s = weakSelf;
+        if (!s) return;
+        [s broadcastPacket:packet];
+        if (keyframe) s->_lastKey = packet;
         uint8_t flags = 0;
         [packet getBytes:&flags range:NSMakeRange(5, 1)];
-        if (flags == 2) weakSelf->_lastAvcC = packet;
+        if (flags == 2) s->_lastAvcC = packet;
     };
     [cap startWithPort:port];
 
     [NSThread detachNewThreadWithBlock:^{
         while (1) {
+            PBServer *s = weakSelf;
+            if (!s) return;
             struct sockaddr_in caddr;
             socklen_t clen = sizeof(caddr);
-            int cfd = accept(weakSelf->_listenFd, (struct sockaddr *)&caddr, &clen);
+            int cfd = accept(s->_listenFd, (struct sockaddr *)&caddr, &clen);
             if (cfd < 0) { usleep(20000); continue; }
             int one = 1;
             setsockopt(cfd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
             setsockopt(cfd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
-            [weakSelf handleConn:cfd];
+            [s handleConn:cfd];
         }
     }];
 
-    [self publishBonjour:port name:cap ? @"手机基座" : @"手机基座"];
+    [self publishBonjour:port name:(name.length ? name : @"手机基座")];
 }
 
 - (void)handleConn:(int)fd {
