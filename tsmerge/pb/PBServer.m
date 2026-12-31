@@ -56,6 +56,7 @@
 }
 
 - (void)startOnPort:(uint16_t)port deviceName:(NSString *)name {
+    if (_listenFd > 0) return;  // 已启动，别重复拉起
     _deviceName = [name copy] ?: @"手机基座";
     // 11019 被原版基座占住时自动退到 8879（电脑端两个端口都会扫）
     uint16_t tryPorts[2] = { port, 8879 };
@@ -99,7 +100,16 @@
         [packet getBytes:&flags range:NSMakeRange(5, 1)];
         if (flags == 2) s->_lastAvcC = packet;
     };
-    [cap startWithPort:port];
+    // 抓屏延后到主线程再开：ReplayKit 在 app 还没 active 时启动会直接崩
+    uint16_t listenPort = (uint16_t)okPort;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        @try {
+            [cap startWithPort:listenPort];
+        } @catch (NSException *e) {
+            NSLog(@"[pb] capture start failed: %@", e);
+        }
+    });
 
     [NSThread detachNewThreadWithBlock:^{
         while (1) {
