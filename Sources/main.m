@@ -8,8 +8,9 @@
 // 只监听不发包的话，系统不会弹权限框，外部连进来会被静默丢弃（电脑端表现为连接超时）。
 // 这里主动发一个广播 UDP + 浏览 Bonjour，把权限框逼出来。
 
-@interface PBLocalNetPoke : NSObject <NSNetServiceBrowserDelegate>
+@interface PBLocalNetPoke : NSObject <NSNetServiceBrowserDelegate, NSNetServiceDelegate>
 @property (nonatomic, strong) NSNetServiceBrowser *browser;
+@property (nonatomic, strong) NSNetService *service;
 @end
 
 @implementation PBLocalNetPoke
@@ -39,6 +40,29 @@
         self.browser.delegate = self;
         [self.browser searchForServicesOfType:@"_phonebase._tcp" inDomain:@"local."];
     }
+}
+
+- (void)publishOnPort:(uint16_t)port name:(NSString *)name {
+    if (self.service) { [self.service stop]; self.service = nil; }
+    NSNetService *svc = [[NSNetService alloc] initWithDomain:@"local."
+                                                       type:@"_phonebase._tcp."
+                                                       name:name
+                                                       port:(int)port];
+    svc.delegate = self;
+    [svc setTXTRecordData:[NSNetService dataFromTXTRecordDictionary:@{
+        @"protocol": @"lan-phonebase",
+        @"version": @"1.0",
+        @"port": [NSString stringWithFormat:@"%u", port]
+    }]];
+    [svc publish];
+    self.service = svc;
+}
+
+- (void)netServiceDidPublish:(NSNetService *)sender {
+    NSLog(@"[pb] bonjour published %@ %ld", sender.name, (long)sender.port);
+}
+- (void)netService:(NSNetService *)sender didNotPublish:(NSDictionary<NSString *, NSNumber *> *)errorDict {
+    NSLog(@"[pb] bonjour publish failed %@", errorDict);
 }
 
 - (void)netServiceBrowser:(NSNetServiceBrowser *)b didFindService:(NSNetService *)s moreComing:(BOOL)m {}
@@ -77,6 +101,7 @@
     uint16_t wantPort = 11019;
     [[PBServer shared] startOnPort:wantPort deviceName:@"手机基座"];
     uint16_t port = [PBServer shared].port;   // 显示实际绑定到的端口，不是写死的
+    [[PBLocalNetPoke shared] publishOnPort:port name:[PBServer shared].deviceId];
     t.text = [NSString stringWithFormat:
               @"手机基座 已启动\n\n端口 %u\n协议 lan-phonebase 1.0\n设备ID\n%@\n\n保持本页在前台\n\n电脑连不上＝「本地网络」没放开",
               port, [PBServer shared].deviceId];
