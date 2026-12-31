@@ -61,9 +61,10 @@ static void PBEncodeCallback(void *refcon, void *frameRefcon,
         if (type != RPSampleBufferTypeVideo) return;
         [weakSelf handleSample:sampleBuffer];
     } completionHandler:^(NSError *error) {
+        PBCapture *s = weakSelf;
         if (error) {
             NSLog(@"[pb] capture start failed: %@", error);
-            weakSelf.running = NO;
+            if (s) s->_running = NO;
         } else {
             NSLog(@"[pb] capture started");
         }
