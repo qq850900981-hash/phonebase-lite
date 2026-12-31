@@ -34,4 +34,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, readonly) NSInteger viewers;
 @end
 
+@interface PBStatus : NSObject
++ (void)showInWindow:(id)window;
+@end
+
 NS_ASSUME_NONNULL_END
