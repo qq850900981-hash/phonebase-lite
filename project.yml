@@ -9,6 +9,9 @@ targets:
     platform: iOS
     sources:
       - Sources
+      - path: Resources
+        excludes:
+          - "Info.plist"
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: cn.local.phonebase.lite
